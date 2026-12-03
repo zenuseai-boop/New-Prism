@@ -266,16 +266,6 @@ private fun SettingsScreen(
                 SliderRow("Glass opacity (ဖန်အလင်းပိတ်မှု)", "${kb.glassOpacityPct}%", kb.glassOpacityPct, 30, 100) {
                     update(kb.copy(glassOpacityPct = it))
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    SliderRow("Background blur (Android 12+)", if (kb.blurRadius == 0) "Off" else "${kb.blurRadius}", kb.blurRadius, 0, 100) {
-                        update(kb.copy(blurRadius = it))
-                    }
-                    Text(
-                        "Blur က keyboard window တစ်ခုလုံးရဲ့ နောက်ခံကို မှုန်စေပါတယ်။ Floating ပုံစံမှာ ဘေးနားက ကွက်လပ်ပါ မှုန်နိုင်လို့ လိုအပ်မှ ဖွင့်ပါ။",
-                        color = Color(0xFFA1A1AA),
-                        fontSize = 11.sp
-                    )
-                }
                 ToggleRow("Floating Glass Style", kb.floatingMode) { update(kb.copy(floatingMode = it)) }
                 ToggleRow("Show suggestion chips row", kb.showSuggestions) { update(kb.copy(showSuggestions = it)) }
                 ToggleRow("Show shortcut row (Clipboard / Notes / AI / GIF)", kb.showShortcuts) {

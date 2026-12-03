@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
@@ -72,6 +73,8 @@ class PrismKeyService :
     private val snippetsState = mutableStateOf<List<SnippetItem>>(emptyList())
     private val settingsState = mutableStateOf(KeyboardSettings())
     private var pendingVoice: String? = null
+    private var composeView: ComposeView? = null
+    private var panelBounds: Rect? = null
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         settingsState.value = prefs.loadKeyboardSettings()
@@ -113,7 +116,6 @@ class PrismKeyService :
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
         window?.window?.let { win ->
-            win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             win.decorView.setViewTreeLifecycleOwner(this)
             win.decorView.setViewTreeViewModelStoreOwner(this)
             win.decorView.setViewTreeSavedStateRegistryOwner(this)
@@ -122,6 +124,8 @@ class PrismKeyService :
         applyWindowBlur()
 
         return ComposeView(this).apply {
+            composeView = this
+            setBackgroundColor(Color.TRANSPARENT)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setViewTreeLifecycleOwner(this@PrismKeyService)
             setViewTreeViewModelStoreOwner(this@PrismKeyService)
@@ -182,6 +186,26 @@ class PrismKeyService :
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         startActivity(intent)
+                    },
+                    appContext = appContextState.value,
+                    onSuggestionPick = { text ->
+                        vibrateLight()
+                        val ic = currentInputConnection
+                        if (ic != null) {
+                            val before = ic.getTextBeforeCursor(40, 0)?.toString() ?: ""
+                            val word = before.substringAfterLast(" ").substringAfterLast("\n")
+                            if (word.isNotEmpty()) ic.deleteSurroundingText(word.length, 0)
+                            ic.commitText("$text ", 1)
+                            translatedPreviewState.value = null
+                            updatePreviewAndSuggestions()
+                        }
+                    },
+                    onPanelBounds = { r ->
+                        if (panelBounds != r) {
+                            panelBounds = r
+                            // make the system re-read the touchable region
+                            composeView?.post { composeView?.requestLayout() }
+                        }
                     }
                 )
             }
@@ -195,6 +219,7 @@ class PrismKeyService :
         }
         refreshLocalData()
         applyWindowBlur()
+        makeWindowTransparent()
         pendingVoice?.let { text ->
             currentInputConnection?.commitText("$text ", 1)
             pendingVoice = null
@@ -350,18 +375,46 @@ class PrismKeyService :
         }
     }
 
-    private fun applyWindowBlur() {
+    /**
+     * The IME window itself is always full-width; the "floating" glass panel is only drawn inside it.
+     * So the window must be completely see-through (no background, no dim, no blur, no nav scrim),
+     * otherwise the empty strips around the panel show up as a grey frame.
+     */
+    private fun applyWindowBlur() = makeWindowTransparent()
+
+    private fun makeWindowTransparent() {
         val win = window?.window ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val radius = settingsState.value.blurRadius
-            if (radius > 0) {
-                win.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                win.setBackgroundBlurRadius(radius)
-            } else {
-                win.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                win.setBackgroundBlurRadius(0)
-            }
+        win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        win.clearFlags(
+            WindowManager.LayoutParams.FLAG_DIM_BEHIND or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+        )
+        win.setDimAmount(0f)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) win.setBackgroundBlurRadius(0)
+        win.navigationBarColor = Color.TRANSPARENT
+        win.statusBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            win.isNavigationBarContrastEnforced = false
+            win.isStatusBarContrastEnforced = false
         }
+        win.decorView.background = null
+        win.decorView.elevation = 0f
+        // clear any background painted by the IME frame layouts around our view
+        var v: android.view.ViewParent? = composeView?.parent
+        while (v is View) {
+            v.setBackgroundColor(Color.TRANSPARENT)
+            v.elevation = 0f
+            v = v.parent
+        }
+    }
+
+    /** Floating mode: only the glass panel (and drag handle) receives touches; the rest goes to the app. */
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        val b = panelBounds ?: return
+        val cv = composeView ?: return
+        if (!settingsState.value.floatingMode || !isInputViewShown || b.isEmpty) return
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+        outInsets.touchableRegion.set(b)
     }
 
     private fun deliverVoiceText(text: String) {

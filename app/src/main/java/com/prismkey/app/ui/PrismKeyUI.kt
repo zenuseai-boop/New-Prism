@@ -31,6 +31,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import android.os.SystemClock
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -52,6 +58,13 @@ import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prismkey.app.data.KeyTheme
+import com.prismkey.app.R
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import com.prismkey.app.engine.AppContextMode
+import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material.icons.outlined.TextSnippet
 import com.prismkey.app.data.KeyboardSettings
 import com.prismkey.app.data.QuickNote
 import com.prismkey.app.data.SnippetItem
@@ -81,28 +94,37 @@ private class GlassPalette(
     val pill: Color,
     val divider: Color,
     val chipFill: Color,
-    val accent: Color
+    val accent: Color,
+    /** darker glass used by function keys (123, emoji, backspace) like the mockup */
+    val fnTop: Color,
+    val fnBottom: Color,
+    val sheen: Color,
+    val shiftIcon: Color
 )
 
 private fun paletteFor(theme: KeyTheme, opacity: Float): GlassPalette {
     val o = opacity.coerceIn(0.25f, 1f)
     return when (theme) {
         KeyTheme.SMOKE -> GlassPalette(
-            panelTop = Color(0xFFA9A19B).copy(alpha = o),
-            panelBottom = Color(0xFF8C847F).copy(alpha = o),
-            panelBorderTop = Color.White.copy(alpha = 0.55f),
-            panelBorderBottom = Color.White.copy(alpha = 0.14f),
-            topTint = Color.White.copy(alpha = 0.07f),
-            keyTop = Color.White.copy(alpha = 0.36f),
-            keyBottom = Color.White.copy(alpha = 0.18f),
-            keyBorderTop = Color.White.copy(alpha = 0.62f),
-            keyBorderBottom = Color.White.copy(alpha = 0.16f),
+            panelTop = Color(0xFFB4ABA4).copy(alpha = o),
+            panelBottom = Color(0xFF93897F).copy(alpha = o),
+            panelBorderTop = Color.White.copy(alpha = 0.62f),
+            panelBorderBottom = Color.White.copy(alpha = 0.30f),
+            topTint = Color(0xFFFFF3E0).copy(alpha = 0.06f),
+            keyTop = Color.White.copy(alpha = 0.30f),
+            keyBottom = Color.White.copy(alpha = 0.24f),
+            keyBorderTop = Color.White.copy(alpha = 0.52f),
+            keyBorderBottom = Color.White.copy(alpha = 0.30f),
             text = Color.White,
-            subText = Color.White.copy(alpha = 0.72f),
-            pill = Color.Black.copy(alpha = 0.14f),
-            divider = Color.White.copy(alpha = 0.24f),
-            chipFill = Color.White.copy(alpha = 0.20f),
-            accent = Color(0xFFE9D5FF)
+            subText = Color.White.copy(alpha = 0.82f),
+            pill = Color(0xFF3A2A1C).copy(alpha = 0.26f),
+            divider = Color.White.copy(alpha = 0.28f),
+            chipFill = Color.White.copy(alpha = 0.22f),
+            accent = Color(0xFFE9D5FF),
+            fnTop = Color(0xFF3A2A1C).copy(alpha = 0.20f),
+            fnBottom = Color(0xFF3A2A1C).copy(alpha = 0.26f),
+            sheen = Color.White.copy(alpha = 0.18f),
+            shiftIcon = Color(0xFF2B3252)
         )
         KeyTheme.LIGHT -> GlassPalette(
             panelTop = Color(0xFFF4F1FA).copy(alpha = o),
@@ -119,7 +141,11 @@ private fun paletteFor(theme: KeyTheme, opacity: Float): GlassPalette {
             pill = Color.Black.copy(alpha = 0.06f),
             divider = Color.Black.copy(alpha = 0.12f),
             chipFill = Color.White.copy(alpha = 0.65f),
-            accent = Color(0xFF6D4AE0)
+            accent = Color(0xFF6D4AE0),
+            fnTop = Color(0xFF7A6FA0).copy(alpha = 0.16f),
+            fnBottom = Color(0xFF7A6FA0).copy(alpha = 0.22f),
+            sheen = Color.White.copy(alpha = 0.40f),
+            shiftIcon = Color(0xFF2B3252)
         )
         KeyTheme.NIGHT -> GlassPalette(
             panelTop = Color(0xFF2B2931).copy(alpha = o),
@@ -136,7 +162,11 @@ private fun paletteFor(theme: KeyTheme, opacity: Float): GlassPalette {
             pill = Color.Black.copy(alpha = 0.30f),
             divider = Color.White.copy(alpha = 0.12f),
             chipFill = Color.White.copy(alpha = 0.12f),
-            accent = Color(0xFFA78BFA)
+            accent = Color(0xFFA78BFA),
+            fnTop = Color.Black.copy(alpha = 0.22f),
+            fnBottom = Color.Black.copy(alpha = 0.30f),
+            sheen = Color.White.copy(alpha = 0.08f),
+            shiftIcon = Color(0xFF1B2038)
         )
     }
 }
@@ -181,11 +211,17 @@ fun PrismKeyUI(
     onFixZawgyi: () -> Unit,
     onVoice: (Boolean) -> Unit,
     onPositionChange: (Float) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onPanelBounds: (android.graphics.Rect) -> Unit = {},
+    appContext: AppContextMode = AppContextMode.GENERAL,
+    onSuggestionPick: (String) -> Unit = {}
 ) {
     var lang by remember { mutableStateOf(KeyboardLang.EN) }
     var page by remember { mutableStateOf(KeyboardPage.LETTERS) }
-    var isShifted by remember { mutableStateOf(false) }
+    // 0 = off, 1 = one-shot (single tap), 2 = caps lock (double tap)
+    var shiftMode by remember { mutableIntStateOf(0) }
+    var lastShiftTap by remember { mutableLongStateOf(0L) }
+    val isShifted = shiftMode != 0
     var activePanel by remember { mutableStateOf(OverlayPanel.NONE) }
     var posX by remember(settings.posX) { mutableFloatStateOf(settings.posX) }
 
@@ -224,47 +260,99 @@ fun PrismKeyUI(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = outerPad)
-                .padding(top = if (floating) 6.dp else 0.dp, bottom = s.bottomMarginDp.dp),
+                .padding(top = if (floating) 12.dp else 0.dp, bottom = s.bottomMarginDp.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(
-                modifier = Modifier.offset(x = offsetX),
+                modifier = Modifier
+                    .offset(x = offsetX)
+                    .onGloballyPositioned { c ->
+                        val b = c.boundsInWindow()
+                        onPanelBounds(
+                            android.graphics.Rect(
+                                b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt()
+                            )
+                        )
+                    },
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Column(
                     modifier = Modifier
                         .width(panelW)
+                        .then(
+                            if (floating) Modifier.shadow(
+                                18.dp, panelShape, clip = false,
+                                ambientColor = Color.Black.copy(alpha = 0.30f),
+                                spotColor = Color.Black.copy(alpha = 0.38f)
+                            ) else Modifier
+                        )
                         .clip(panelShape)
                         .background(Brush.verticalGradient(listOf(pal.panelTop, pal.panelBottom)))
+                        .drawBehind {
+                            // soft diagonal sheen like light sliding across glass
+                            drawRect(
+                                Brush.linearGradient(
+                                    0f to pal.sheen,
+                                    0.45f to Color.Transparent,
+                                    1f to pal.sheen.copy(alpha = pal.sheen.alpha * 0.4f),
+                                    start = Offset.Zero,
+                                    end = Offset(size.width, size.height)
+                                )
+                            )
+                            // top edge light
+                            drawRect(
+                                Brush.verticalGradient(
+                                    listOf(Color.White.copy(alpha = 0.16f), Color.Transparent),
+                                    endY = 26.dp.toPx()
+                                )
+                            )
+                        }
                         .border(
-                            1.dp,
-                            Brush.verticalGradient(listOf(pal.panelBorderTop, pal.panelBorderBottom)),
+                            1.2.dp,
+                            Brush.linearGradient(
+                                0f to pal.panelBorderTop,
+                                0.5f to pal.panelBorderBottom.copy(alpha = pal.panelBorderBottom.alpha * 0.8f),
+                                1f to pal.panelBorderTop.copy(alpha = pal.panelBorderTop.alpha * 0.75f)
+                            ),
                             panelShape
                         )
+                        .drawBehind {
+                            // faint inner rim = glass thickness
+                            val inset = 2.4.dp.toPx()
+                            val rad = (if (floating) 28.dp.toPx() else 0f) - inset
+                            drawRoundRect(
+                                color = Color.White.copy(alpha = 0.10f),
+                                topLeft = Offset(inset, inset),
+                                size = Size(size.width - inset * 2, size.height - inset * 2),
+                                cornerRadius = CornerRadius(rad.coerceAtLeast(0f)),
+                                style = Stroke(width = 0.8.dp.toPx())
+                            )
+                        }
                 ) {
                     // ---------- 1. TOP BAR ----------
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(pal.topTint)
-                            .padding(horizontal = innerPadH, vertical = 8.dp),
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else 6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         AiBadge(onClick = { activePanel = togglePanel(activePanel, OverlayPanel.AI_REWRITE) })
 
-                        TopIcon(Icons.Outlined.Edit, "Quick notes", pal.text) {
+                        TopIcon(painterResource(R.drawable.ic_quick_note), "Quick notes", pal.text) {
                             activePanel = togglePanel(activePanel, OverlayPanel.NOTES)
                         }
-                        TopIcon(Icons.Outlined.Assignment, "Clipboard", pal.text) {
+                        TopIcon(painterResource(R.drawable.ic_clipboard), "Clipboard", pal.text) {
                             activePanel = togglePanel(activePanel, OverlayPanel.CLIPBOARD)
                         }
 
                         // Text Preview pill
                         Row(
                             modifier = Modifier
+                                .padding(horizontal = 4.dp)
                                 .weight(1f)
-                                .height(40.dp)
+                                .height(38.dp)
                                 .clip(RoundedCornerShape(percent = 50))
                                 .background(pal.pill)
                                 .border(0.7.dp, pal.keyBorderBottom, RoundedCornerShape(percent = 50))
@@ -301,20 +389,22 @@ fun PrismKeyUI(
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center
                                 )
                                 Text(
                                     text = subtitle,
                                     color = pal.subText,
-                                    fontSize = 8.sp,
-                                    lineHeight = 10.sp,
+                                    fontSize = 7.sp,
+                                    lineHeight = 9.sp,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Clip,
                                     textAlign = TextAlign.Center
                                 )
                             }
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(2.dp))
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(percent = 50))
@@ -323,23 +413,24 @@ fun PrismKeyUI(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
                                     ) { onToggleTranslateDir() }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
                             ) {
                                 Text(
                                     text = if (enToMm) "EN ⇄ MM" else "MM ⇄ EN",
                                     color = Color.White,
-                                    fontSize = 8.sp,
+                                    fontSize = 7.sp,
+                                    softWrap = false,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1
                                 )
                             }
                         }
 
-                        TopIcon(Icons.Outlined.AutoAwesome, "Translate", pal.text) { onTranslateTrigger() }
-                        TopIcon(Icons.Outlined.Mic, "Voice", pal.text) {
+                        TopIcon(rememberVectorPainter(Icons.Outlined.AutoAwesome), "Translate", pal.text) { onTranslateTrigger() }
+                        TopIcon(painterResource(R.drawable.ic_audio), "Voice", pal.text) {
                             onVoice(lang == KeyboardLang.MM)
                         }
-                        TopIcon(Icons.Outlined.Settings, "Settings", pal.text) { onOpenSettings() }
+                        TopIcon(painterResource(R.drawable.ic_setting), "Settings", pal.text) { onOpenSettings() }
                     }
 
                     Box(
@@ -359,7 +450,8 @@ fun PrismKeyUI(
                         if (s.showSuggestions) {
                             val defaults = if (lang == KeyboardLang.MM) listOf("မင်္ဂလာပါ", "ဟုတ်ကဲ့", "ကျေးဇူးပါ")
                             else listOf("Hello!", "How are you?", "Perfect")
-                            val chips = (suggestions.take(3) + defaults).distinct().take(3)
+                            val picked = suggestions.take(3)
+                            val chips = (picked + defaults).distinct().take(3)
 
                             Row(
                                 modifier = Modifier
@@ -383,7 +475,9 @@ fun PrismKeyUI(
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
                                                 indication = null
-                                            ) { onPasteText("$chip ") },
+                                            ) {
+                                                if (chip in picked) onSuggestionPick(chip) else onPasteText("$chip ")
+                                            },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
@@ -430,22 +524,23 @@ fun PrismKeyUI(
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ShortcutItem(
-                                    Icons.Outlined.ContentPaste, "Clipboard history", pal, fs,
-                                    activePanel == OverlayPanel.CLIPBOARD || activePanel == OverlayPanel.SNIPPETS
-                                ) { activePanel = togglePanel(activePanel, OverlayPanel.CLIPBOARD) }
-                                ShortcutItem(
-                                    Icons.Outlined.EditNote, "Quick Notes", pal, fs,
-                                    activePanel == OverlayPanel.NOTES
-                                ) { activePanel = togglePanel(activePanel, OverlayPanel.NOTES) }
-                                ShortcutItem(
-                                    Icons.Outlined.AutoFixHigh, "AI Rewrite", pal, fs,
-                                    activePanel == OverlayPanel.AI_REWRITE
-                                ) { activePanel = togglePanel(activePanel, OverlayPanel.AI_REWRITE) }
-                                ShortcutItem(
-                                    Icons.Outlined.Gif, "GIF/Sticker search", pal, fs,
-                                    activePanel == OverlayPanel.STICKERS
-                                ) { activePanel = togglePanel(activePanel, OverlayPanel.STICKERS) }
+                                val clip = Triple(painterResource(R.drawable.ic_clipboard), "Clipboard history", OverlayPanel.CLIPBOARD)
+                                val notes = Triple(painterResource(R.drawable.ic_quick_note), "Quick Notes", OverlayPanel.NOTES)
+                                val ai = Triple(rememberVectorPainter(Icons.Outlined.AutoFixHigh), "AI Rewrite", OverlayPanel.AI_REWRITE)
+                                val gif = Triple(rememberVectorPainter(Icons.Outlined.Gif), "GIF/Sticker search", OverlayPanel.STICKERS)
+                                val emo = Triple(rememberVectorPainter(Icons.Outlined.EmojiEmotions), "Emoji", OverlayPanel.EMOJI)
+                                val snip = Triple(rememberVectorPainter(Icons.Outlined.TextSnippet), "Snippets", OverlayPanel.SNIPPETS)
+                                // App-aware: chat apps -> GIF/Emoji first, mail/notes apps -> AI Rewrite/Snippets first
+                                val items = when (appContext) {
+                                    AppContextMode.CHAT -> listOf(gif, emo, clip, notes)
+                                    AppContextMode.PRODUCTIVITY -> listOf(ai, snip, clip, notes)
+                                    AppContextMode.GENERAL -> listOf(clip, notes, ai, gif)
+                                }
+                                items.forEach { (icon, label, target) ->
+                                    ShortcutItem(icon, label, pal, fs, activePanel == target) {
+                                        activePanel = togglePanel(activePanel, target)
+                                    }
+                                }
                             }
                         }
 
@@ -484,20 +579,26 @@ fun PrismKeyUI(
                                 lang = lang,
                                 page = page,
                                 isShifted = isShifted,
+                                shiftMode = shiftMode,
                                 onKeyPress = { key ->
                                     onKeyPress(key)
-                                    if (isShifted && lang == KeyboardLang.EN && page == KeyboardPage.LETTERS) {
-                                        isShifted = false
-                                    }
+                                    // one-shot shift: go back to normal after one character
+                                    if (shiftMode == 1 && page == KeyboardPage.LETTERS) shiftMode = 0
                                 },
                                 onToggleShift = {
-                                    page = when (page) {
+                                    when (page) {
                                         KeyboardPage.LETTERS -> {
-                                            isShifted = !isShifted
-                                            KeyboardPage.LETTERS
+                                            val now = SystemClock.uptimeMillis()
+                                            shiftMode = when {
+                                                shiftMode == 2 -> 0                                  // locked -> off
+                                                shiftMode == 1 && now - lastShiftTap < 400 -> 2      // double tap -> caps lock
+                                                shiftMode == 1 -> 0                                  // tap again -> off
+                                                else -> 1                                            // single tap -> one-shot
+                                            }
+                                            lastShiftTap = now
                                         }
-                                        KeyboardPage.SYMBOLS -> KeyboardPage.SYMBOLS2
-                                        KeyboardPage.SYMBOLS2 -> KeyboardPage.SYMBOLS
+                                        KeyboardPage.SYMBOLS -> page = KeyboardPage.SYMBOLS2
+                                        KeyboardPage.SYMBOLS2 -> page = KeyboardPage.SYMBOLS
                                     }
                                 },
                                 onBackspace = onBackspace,
@@ -512,7 +613,7 @@ fun PrismKeyUI(
                                 onToggleLang = {
                                     lang = if (lang == KeyboardLang.EN) KeyboardLang.MM else KeyboardLang.EN
                                     page = KeyboardPage.LETTERS
-                                    isShifted = false
+                                    shiftMode = 0
                                 }
                             )
                         }
@@ -571,43 +672,23 @@ private fun togglePanel(current: OverlayPanel, target: OverlayPanel): OverlayPan
 
 @Composable
 private fun AiBadge(onClick: () -> Unit) {
-    Box(
+    androidx.compose.foundation.Image(
+        painter = androidx.compose.ui.res.painterResource(com.prismkey.app.R.drawable.ai_badge),
+        contentDescription = "AI",
         modifier = Modifier
-            .size(38.dp)
-            .shadow(
-                10.dp, CircleShape,
-                ambientColor = Color(0xFF8E54E9),
-                spotColor = Color(0xFF4776E6)
-            )
-            .clip(CircleShape)
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF38BDF8), Color(0xFF7F5AF0), Color(0xFFF472B6))
-                )
-            )
+            .size(36.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
-            ) { onClick() },
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(width = 24.dp, height = 20.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(Color.White.copy(alpha = 0.94f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("AI", color = Color(0xFF3B5BDB), fontWeight = FontWeight.ExtraBold, fontSize = 10.sp)
-        }
-    }
+            ) { onClick() }
+    )
 }
 
 @Composable
-private fun TopIcon(icon: ImageVector, desc: String, tint: Color, onClick: () -> Unit) {
+private fun TopIcon(icon: Painter, desc: String, tint: Color, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(28.dp)
+            .size(26.dp)
             .clip(CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -615,13 +696,13 @@ private fun TopIcon(icon: ImageVector, desc: String, tint: Color, onClick: () ->
             ) { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Icon(imageVector = icon, contentDescription = desc, tint = tint, modifier = Modifier.size(19.dp))
+        Icon(painter = icon, contentDescription = desc, tint = tint, modifier = Modifier.size(19.dp))
     }
 }
 
 @Composable
 private fun ShortcutItem(
-    icon: ImageVector,
+    icon: Painter,
     label: String,
     pal: GlassPalette,
     fontSize: androidx.compose.ui.unit.TextUnit,
@@ -678,7 +759,7 @@ private fun ShiftIcon(color: Color, dp: Dp, filled: Boolean) {
 private fun SmileyIcon(dp: Dp) {
     Canvas(modifier = Modifier.size(dp)) {
         val w = this.size.width
-        val dark = Color(0xFF2B2B2B)
+        val dark = Color(0xFF3A2A1C)
         drawCircle(Color.White)
         drawCircle(dark, radius = w * 0.07f, center = Offset(w * 0.35f, w * 0.40f))
         drawCircle(dark, radius = w * 0.07f, center = Offset(w * 0.65f, w * 0.40f))
@@ -694,7 +775,19 @@ private fun SmileyIcon(dp: Dp) {
     }
 }
 
-/** One glass key. Handles the press animation and the glass fill/border. */
+private fun prismFill(active: Boolean): Brush = if (active) Brush.linearGradient(
+    listOf(Color(0xFFE6C8FF), Color(0xFFC9D4FF), Color(0xFF9AF2EA)),
+    start = Offset(0f, 0f), end = Offset(160f, 160f)
+) else Brush.linearGradient(
+    listOf(Color(0xFFD9B8FA).copy(alpha = 0.88f), Color(0xFFC4D2F8).copy(alpha = 0.88f), Color(0xFF9EF0E8).copy(alpha = 0.90f)),
+    start = Offset(160f, 0f), end = Offset(0f, 160f)
+)
+
+private fun prismBorder(): Brush = Brush.linearGradient(
+    listOf(Color.White.copy(alpha = 0.95f), Color(0xFFA6F3EE).copy(alpha = 0.75f))
+)
+
+/** One glass key: milky translucent fill, thin rim light, bright white glow while pressed. */
 @Composable
 private fun GlassKey(
     modifier: Modifier,
@@ -705,14 +798,22 @@ private fun GlassKey(
     fill: Brush? = null,
     borderBrush: Brush? = null,
     glow: Boolean = false,
+    dark: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
     val pal = style.pal
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressedByTouch by interaction.collectIsPressedAsState()
+    val pressed = pressedByTouch || forcePressed
     val scale by animateFloatAsState(
-        targetValue = if (pressed || forcePressed) 0.92f else 1f,
+        targetValue = if (pressed) 0.93f else 1f,
         label = "keyScale"
+    )
+    val baseFill = fill ?: Brush.verticalGradient(
+        if (dark) listOf(pal.fnTop, pal.fnBottom) else listOf(pal.keyTop, pal.keyBottom)
+    )
+    val litFill = Brush.radialGradient(
+        listOf(Color.White.copy(alpha = 0.92f), Color.White.copy(alpha = 0.60f))
     )
     Box(
         modifier = modifier
@@ -723,15 +824,30 @@ private fun GlassKey(
             .then(
                 if (glow) Modifier.shadow(
                     10.dp, style.shape,
-                    ambientColor = Color(0xFF93C5FD),
-                    spotColor = Color(0xFFC4B5FD)
+                    ambientColor = Color(0xFF7FE8F0),
+                    spotColor = Color(0xFFB8A0F8)
+                ) else if (pressed) Modifier.shadow(
+                    9.dp, style.shape,
+                    ambientColor = Color.White,
+                    spotColor = Color.White
                 ) else Modifier
             )
             .clip(style.shape)
-            .background(fill ?: Brush.verticalGradient(listOf(pal.keyTop, pal.keyBottom)))
+            .background(if (pressed && !glow) litFill else baseFill)
+            .drawBehind {
+                // soft top light on the glass face
+                drawRect(
+                    Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = if (dark) 0.05f else 0.10f), Color.Transparent),
+                        endY = size.height * 0.55f
+                    )
+                )
+            }
             .border(
-                1.dp,
-                borderBrush ?: Brush.verticalGradient(listOf(pal.keyBorderTop, pal.keyBorderBottom)),
+                0.9.dp,
+                borderBrush ?: Brush.linearGradient(
+                    listOf(pal.keyBorderTop, pal.keyBorderBottom, pal.keyBorderTop.copy(alpha = pal.keyBorderTop.alpha * 0.7f))
+                ),
                 style.shape
             )
             .then(extraInput)
@@ -748,14 +864,35 @@ private fun GlassKey(
 }
 
 @Composable
-private fun KeyLabel(label: String, style: KeyStyle) {
-    Text(
-        text = label,
-        color = style.pal.text,
-        fontSize = style.fontSp.sp,
-        fontWeight = FontWeight.Medium,
-        maxLines = 1
-    )
+private fun KeyLabel(label: String, style: KeyStyle, hint: String? = null) {
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+        Text(
+            text = label,
+            color = style.pal.text,
+            fontSize = style.fontSp.sp,
+            fontWeight = FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false,
+            style = TextStyle(fontSize = style.fontSp.sp)
+        )
+        if (hint != null) {
+            Text(
+                text = hint,
+                color = style.pal.subText.copy(alpha = 0.75f),
+                fontSize = (style.fontSp * 0.38f).coerceAtLeast(7f).sp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 2.dp, end = 5.dp)
+            )
+        }
+    }
+}
+
+/** Myanmar combining signs need a dotted circle in front so they are visible on a key. */
+private fun mmLabel(key: String): String {
+    val c = key.firstOrNull() ?: return key
+    val combining = c.code in 0x102B..0x103E && c.code != 0x103B.let { -1 } || c.code == 0x1031
+    return if (combining) "◌$key" else key
 }
 
 @Composable
@@ -763,20 +900,22 @@ private fun KeyRow(
     keys: List<String>,
     style: KeyStyle,
     modifier: Modifier = Modifier,
+    hints: List<String>? = null,
+    mm: Boolean = false,
     onKey: (String) -> Unit
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(style.gap)
     ) {
-        keys.forEach { key ->
+        keys.forEachIndexed { i, key ->
             GlassKey(
                 modifier = Modifier
                     .weight(1f)
                     .height(style.height),
                 style = style,
                 onClick = { onKey(key) }
-            ) { KeyLabel(key, style) }
+            ) { KeyLabel(if (mm) mmLabel(key) else key, style, hints?.getOrNull(i)) }
         }
     }
 }
@@ -785,6 +924,24 @@ private fun KeyRow(
 // Key grid
 // ---------------------------------------------------------------------------------------------
 
+// Myanmar Unicode layout, page 1 (matches the reference screenshot)
+private val MM_P1 = listOf(
+    listOf("ဈ", "ဝ", "ဋ", "ုံ", "ော", "ြော်", "ရ", "ဂ", "ဟ", "၏"),
+    listOf("ဆ", "တ", "န", "မ", "အ", "ပ", "က", "င", "သ", "စ"),
+    listOf("ေ", "ျ", "ိ", "်", "ါ", "့", "ြ", "ု", "ူ", "း"),
+    listOf("ဖ", "ထ", "ခ", "လ", "ဘ", "ည", "ာ", "ယ")
+)
+
+// Myanmar Unicode layout, page 2 (shift)
+private val MM_P2 = listOf(
+    listOf("၁", "၂", "၃", "၄", "၅", "၆", "၇", "၈", "၉", "၀"),
+    listOf("ဉ", "ဋ္ဋ", "ဍ္ဍ", "၎င်း", "ဤ", "ဦ", "ဥ", "ဩ", "ဿ", "ဏ္ဍ"),
+    listOf("ဗ", "ှ", "ီ", "္", "ွ", "ံ", "ဲ", "ဒ", "ဓ", "ဂ"),
+    listOf("ဇ", "ဌ", "ဃ", "ဠ", "ဍ", "ဎ", "ဧ", "ဪ")
+)
+
+private val DIGIT_HINTS = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+
 @Composable
 private fun MainKeyboardKeys(
     style: KeyStyle,
@@ -792,6 +949,7 @@ private fun MainKeyboardKeys(
     lang: KeyboardLang,
     page: KeyboardPage,
     isShifted: Boolean,
+    shiftMode: Int,
     onKeyPress: (String) -> Unit,
     onToggleShift: () -> Unit,
     onBackspace: () -> Unit,
@@ -804,6 +962,10 @@ private fun MainKeyboardKeys(
     onToggleLang: () -> Unit
 ) {
     val pal = style.pal
+    val isLetters = page == KeyboardPage.LETTERS
+    val mm = lang == KeyboardLang.MM && isLetters
+
+    // rows[0], rows[1], rows[2] = three full rows; rows[3] = keys between shift and backspace
     val rows: List<List<String>> = when {
         page == KeyboardPage.SYMBOLS -> listOf(
             listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"),
@@ -822,102 +984,114 @@ private fun MainKeyboardKeys(
             if (isShifted) listOf(r1.map { it.uppercase() }, r2.map { it.uppercase() }, r3.map { it.uppercase() })
             else listOf(r1, r2, r3)
         }
-        else -> {
-            if (!isShifted) {
-                listOf(
-                    listOf("ဆ", "တ", "န", "မ", "အ", "ပ", "က", "င", "သ", "စ"),
-                    listOf("ေ", "ျ", "ိ", "်", "ါ", "့", "ြ", "ု", "ူ", "း"),
-                    listOf("ဖ", "ထ", "ခ", "လ", "ဘ", "ည", "ာ")
-                )
-            } else {
-                listOf(
-                    listOf("ဈ", "ဝ", "ဣ", "၎", "ဤ", "၌", "ဥ", "၍", "ဿ", "ဏ"),
-                    listOf("ဗ", "ှ", "ီ", "္", "ွ", "ံ", "ဲ", "ဒ", "ဓ", "ဂ"),
-                    listOf("ဇ", "ဌ", "ဃ", "ဠ", "ယ", "ဉ", "ဦ")
-                )
-            }
-        }
+        else -> if (isShifted) MM_P2 else MM_P1
     }
 
     val scope = rememberCoroutineScope()
     val currentBackspace by rememberUpdatedState(onBackspace)
     val currentDeleteWord by rememberUpdatedState(onDeleteWord)
-    val isLetters = page == KeyboardPage.LETTERS
+
+    // Myanmar: 3 full rows of 10 + (shift, 8 keys, backspace); other pages keep the old shape
+    val topRows = if (mm) rows.take(3) else rows.take(2)
+    val lastKeys = if (mm) rows[3] else rows[2]
+    val sideWeight = if (mm) 1f else 1.5f
 
     Column(verticalArrangement = Arrangement.spacedBy(style.gap)) {
-        // Row 1
-        KeyRow(keys = rows[0], style = style, onKey = onKeyPress)
+        topRows.forEachIndexed { idx, r ->
+            KeyRow(
+                keys = r,
+                style = style,
+                mm = mm,
+                hints = if (mm && idx == 0) DIGIT_HINTS else null,
+                modifier = Modifier.padding(
+                    horizontal = if (!mm && idx == 1 && r.size == 9) (keyW + style.gap) / 2 else 0.dp
+                ),
+                onKey = onKeyPress
+            )
+        }
 
-        // Row 2 (9-key rows are centred like the design)
-        KeyRow(
-            keys = rows[1],
-            style = style,
-            modifier = Modifier.padding(horizontal = if (rows[1].size == 9) (keyW + style.gap) / 2 else 0.dp),
-            onKey = onKeyPress
-        )
-
-        // Row 3: shift | keys | backspace
+        // Shift | keys | backspace
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(style.gap),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val shiftActive = isLetters && isShifted
+            val locked = isLetters && shiftMode == 2
             GlassKey(
                 modifier = Modifier
-                    .weight(1.5f)
+                    .weight(sideWeight)
                     .height(style.height),
                 style = style,
                 glow = true,
-                fill = if (shiftActive) Brush.linearGradient(
-                    listOf(Color(0xFFD8B4FE), Color(0xFF99F6E4), Color(0xFF93C5FD))
-                ) else Brush.linearGradient(
-                    listOf(
-                        Color(0xFFC4B5FD).copy(alpha = 0.42f),
-                        pal.keyBottom,
-                        Color(0xFF99F6E4).copy(alpha = 0.40f)
-                    )
-                ),
-                borderBrush = Brush.linearGradient(
-                    listOf(Color.White.copy(alpha = 0.85f), Color(0xFF99F6E4).copy(alpha = 0.7f))
-                ),
+                fill = prismFill(shiftActive),
+                borderBrush = prismBorder(),
                 onClick = onToggleShift
             ) {
                 if (isLetters) {
-                    ShiftIcon(
-                        color = if (shiftActive) Color(0xFF111827) else pal.text,
-                        dp = (style.fontSp * 1.1f).dp,
-                        filled = shiftActive
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        ShiftIcon(
+                            color = pal.shiftIcon,
+                            dp = (style.fontSp * 1.1f).dp,
+                            filled = shiftActive
+                        )
+                        if (locked) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .width((style.fontSp * 0.9f).dp)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(pal.shiftIcon)
+                            )
+                        }
+                    }
                 } else {
                     Text(
                         text = if (page == KeyboardPage.SYMBOLS) "=\\<" else "123",
                         color = pal.text,
                         fontSize = (style.fontSp * 0.6f).sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Normal
                     )
                 }
             }
 
-            rows[2].forEach { key ->
+            lastKeys.forEach { key ->
                 GlassKey(
                     modifier = Modifier
                         .weight(1f)
                         .height(style.height),
                     style = style,
                     onClick = { onKeyPress(key) }
-                ) { KeyLabel(key, style) }
+                ) { KeyLabel(if (mm) mmLabel(key) else key, style) }
             }
 
             // Backspace: tap, or hold to repeat (then deletes whole words).
             var bsPressed by remember { mutableStateOf(false) }
             GlassKey(
                 modifier = Modifier
-                    .weight(1.5f)
+                    .weight(sideWeight)
                     .height(style.height),
                 style = style,
+                dark = true,
                 forcePressed = bsPressed,
                 extraInput = Modifier.pointerInput(Unit) {
+                    // swipe left on backspace = delete whole words
+                    var acc = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { acc = 0f },
+                        onDragEnd = { acc = 0f },
+                        onDragCancel = { acc = 0f },
+                        onHorizontalDrag = { change, amount ->
+                            change.consume()
+                            acc += amount
+                            if (acc < -48f) {
+                                currentDeleteWord()
+                                acc = 0f
+                            }
+                        }
+                    )
+                }.pointerInput(Unit) {
                     detectTapGestures(
                         onPress = {
                             bsPressed = true
@@ -939,48 +1113,72 @@ private fun MainKeyboardKeys(
                 }
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Backspace,
+                    painter = painterResource(R.drawable.ic_delete),
                     contentDescription = "Backspace",
                     tint = pal.text,
-                    modifier = Modifier.size((style.fontSp * 1.15f).dp)
+                    modifier = Modifier.size((style.fontSp * 1.25f).dp)
                 )
             }
         }
 
-        // Row 4: 123 | emoji | space | return | EN/MM
+        // Bottom row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(style.gap),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // symbols / numbers key
             GlassKey(
                 modifier = Modifier
                     .weight(1.5f)
                     .height(style.height),
                 style = style,
+                dark = true,
                 onClick = onTogglePage
             ) {
                 Text(
-                    text = if (isLetters) "123" else "ABC",
+                    text = if (!isLetters) "ABC" else if (lang == KeyboardLang.MM) "?၁၂၃" else "123",
                     color = pal.text,
                     fontSize = (style.fontSp * 0.78f).sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
+                    fontWeight = FontWeight.Normal,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
 
+            if (mm) {
+                // Myanmar: ၊ key
+                GlassKey(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(style.height),
+                    style = style,
+                    dark = true,
+                    onClick = { onKeyPress("၊") }
+                ) { KeyLabel("၊", style) }
+            }
+
+            // language switch key (EN <-> မြန်မာ)
             GlassKey(
                 modifier = Modifier
-                    .weight(1.5f)
+                    .weight(if (mm) 1f else 1.5f)
                     .height(style.height),
                 style = style,
-                onClick = onToggleEmoji
-            ) { SmileyIcon((style.fontSp * 1.2f).dp) }
+                dark = true,
+                onClick = onToggleLang
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_language),
+                    contentDescription = "Language",
+                    tint = pal.text,
+                    modifier = Modifier.size((style.fontSp * 1.2f).dp)
+                )
+            }
 
             var spaceDrag by remember { mutableFloatStateOf(0f) }
             GlassKey(
                 modifier = Modifier
-                    .weight(6.6f)
+                    .weight(if (mm) 5.2f else 6.6f)
                     .height(style.height),
                 style = style,
                 extraInput = Modifier.pointerInput(Unit) {
@@ -1006,7 +1204,7 @@ private fun MainKeyboardKeys(
                         text = if (lang == KeyboardLang.EN) "space" else "မြန်မာ",
                         color = pal.text,
                         fontSize = (style.fontSp * 0.78f).sp,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.Normal,
                         maxLines = 1
                     )
                     Spacer(Modifier.height(2.dp))
@@ -1023,33 +1221,33 @@ private fun MainKeyboardKeys(
                 }
             }
 
+            if (mm) {
+                // Myanmar: ။ key
+                GlassKey(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(style.height),
+                    style = style,
+                    dark = true,
+                    onClick = { onKeyPress("။") }
+                ) { KeyLabel("။", style) }
+            }
+
+            // return: stretched into the old EN/မြန်မာ slot, prism gradient like shift
             GlassKey(
                 modifier = Modifier
-                    .weight(1.7f)
+                    .weight(if (mm) 1.5f else 3.4f)
                     .height(style.height),
                 style = style,
+                glow = true,
+                fill = prismFill(false),
+                borderBrush = prismBorder(),
                 onClick = onEnter
             ) {
                 Text(
                     text = "return",
-                    color = pal.text,
+                    color = pal.shiftIcon,
                     fontSize = (style.fontSp * 0.78f).sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
-            }
-
-            GlassKey(
-                modifier = Modifier
-                    .weight(1.7f)
-                    .height(style.height),
-                style = style,
-                onClick = onToggleLang
-            ) {
-                Text(
-                    text = if (lang == KeyboardLang.EN) "EN/မြန်မာ" else "မြန်မာ/EN",
-                    color = pal.text,
-                    fontSize = (style.fontSp * 0.56f).sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1
                 )
